@@ -1,0 +1,42 @@
+[
+  {
+    "id": "game-pro-1y",
+    "name": "GamePro License — 1 Year",
+    "description": "Unlock all premium features in GamePro for 12 months.",
+    "price": 25,
+    "type": "digital_key",
+    "imageUrl": "https://picsum.photos/seed/gamepro/400/240"
+  },
+  {
+    "id": "photo-lifetime",
+    "name": "PixelForge Editor — Lifetime",
+    "description": "A permanent activation key for the PixelForge photo editor.",
+    "price": 50,
+    "type": "digital_key",
+    "imageUrl": "https://picsum.photos/seed/pixelforge/400/240"
+  },
+  {
+    "id": "vpn-3m",
+    "name": "SwiftVPN Premium — 3 Months",
+    "description": "Three months of unlimited, ad-free SwiftVPN access.",
+    "price": 15,
+    "type": "digital_key",
+    "imageUrl": "https://picsum.photos/seed/swiftvpn/400/240"
+  },
+  {
+    "id": "antivirus-1d",
+    "name": "GuardX Antivirus — 1 Device",
+    "description": "Real-time protection for a single device, valid one year.",
+    "price": 10,
+    "type": "digital_key",
+    "imageUrl": "https://picsum.photos/seed/guardx/400/240"
+  },
+  {
+    "id": "music-monthly",
+    "name": "BeatLab Studio Plus — Monthly",
+    "description": "Monthly key for the BeatLab Studio Plus music suite.",
+    "price": 5,
+    "type": "digital_key",
+    "imageUrl": "https://picsum.photos/seed/beatlab/400/240"
+  }
+]

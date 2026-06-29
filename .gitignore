@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Local secrets / environment — NEVER commit these
+.env
+.env.local
+.env.*.local
+
+# Keep the template tracked
+!.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Session memory / local scratch (not part of the project)
+.remember/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

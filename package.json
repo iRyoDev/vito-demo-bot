@@ -1,0 +1,41 @@
+{
+  "name": "vito-demo-bot",
+  "version": "1.0.0",
+  "description": "Official reference implementation for integrating the Vetox Vito API into a Discord bot — runs the full purchase flow (deduct → PIN confirm → webhook/poll → delivery) end-to-end inside Discord.",
+  "type": "commonjs",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "keywords": [
+    "vito",
+    "vetox",
+    "discord",
+    "discord-bot",
+    "discord.js",
+    "payments",
+    "webhook",
+    "digital-goods",
+    "reference-implementation",
+    "example"
+  ],
+  "author": "Ryo (iRyoDev)",
+  "license": "MIT",
+  "homepage": "https://github.com/iRyoDev/vito-demo-bot#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iRyoDev/vito-demo-bot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/iRyoDev/vito-demo-bot/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  }
+}
