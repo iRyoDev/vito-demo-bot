@@ -274,13 +274,21 @@ valid    = any  h1 === expected                               // constant-time c
 Steps (see `verifyWebhookSignature` in [`src/vito.js`](../src/vito.js)):
 
 1. Parse `ts` and **all** `h1` values from the header.
-2. Compute `HMAC_SHA256(secret, ts + ":" + rawBody)` as hex.
-3. Accept if **any** `h1` matches, using a constant-time comparison
+2. Reject if `ts` is outside the replay window (this bot: `VITO_WEBHOOK_TOLERANCE_SEC`,
+   default 300s; `0` disables). This stops a captured, validly-signed delivery from
+   being replayed later to re-drive an order's state.
+3. Compute `HMAC_SHA256(secret, ts + ":" + rawBody)` as hex.
+4. Accept if **any** `h1` matches, using a constant-time comparison
    (`crypto.timingSafeEqual`).
 
 > **Why multiple `h1`?** During a webhook-secret rotation the API signs with both
 > the old and new secrets for a grace window, emitting several `h1` values. Accept
 > if any matches so you stay valid across rotations.
+
+> **Replay window & clocks:** the freshness check compares `ts` against the receiver's
+> clock, so keep the host clock reasonably accurate (NTP). The check accepts `ts` in
+> seconds or milliseconds and is computed over a numeric copy — the HMAC still uses the
+> exact `ts` string as received.
 
 The signing secret is `VITO_WEBHOOK_KEY` (`whsec_…`). If it is unset, this demo
 accepts deliveries unverified and labels them as such — **always set it in

@@ -1,42 +1,62 @@
 [
   {
-    "id": "game-pro-1y",
-    "name": "GamePro License — 1 Year",
-    "description": "Unlock all premium features in GamePro for 12 months.",
-    "price": 25,
+    "id": "d_nitro",
+    "name": "<a:Nitro:1528834471812665426> — 1 month",
+    "description": "Unlock all features for 1 Month.",
+    "price": 100000,
     "type": "digital_key",
-    "imageUrl": "https://picsum.photos/seed/gamepro/400/240"
+    "category": "Discord",
+    "available": true,
+    "imageUrl": "https://i.ibb.co/G323vcy3/image.png"
   },
   {
-    "id": "photo-lifetime",
-    "name": "PixelForge Editor — Lifetime",
-    "description": "A permanent activation key for the PixelForge photo editor.",
-    "price": 50,
+    "id": "N_Basic",
+    "name": "<:Basic:1528834603589173529> — 1 month",
+    "description": "Unlock all Basic features for 1 Month.",
+    "price": 30000,
     "type": "digital_key",
-    "imageUrl": "https://picsum.photos/seed/pixelforge/400/240"
+    "category": "Discord",
+    "available": true,
+    "imageUrl": "https://i.ibb.co/RGHT2PBL/images.png"
   },
   {
-    "id": "vpn-3m",
-    "name": "SwiftVPN Premium — 3 Months",
-    "description": "Three months of unlimited, ad-free SwiftVPN access.",
-    "price": 15,
+    "id": "effect_five_dollar",
+    "name": "Effect — 5$ ",
+    "description": "Any Effect with 5$",
+    "price": 50000,
     "type": "digital_key",
-    "imageUrl": "https://picsum.photos/seed/swiftvpn/400/240"
+    "category": "Discord",
+    "available": true,
+    "imageUrl": "https://i.ibb.co/N2pkVxSp/image-2.png"
   },
   {
-    "id": "antivirus-1d",
-    "name": "GuardX Antivirus — 1 Device",
-    "description": "Real-time protection for a single device, valid one year.",
-    "price": 10,
+    "id": "vetox_premium_max",
+    "name": "Vetox Premium Max — 1 Month",
+    "description": "1 Month of Vetox premium Max.",
+    "price": 90000,
     "type": "digital_key",
-    "imageUrl": "https://picsum.photos/seed/guardx/400/240"
+    "category": "Vetox Premium",
+    "available": true,
+    "imageUrl": "https://i.ibb.co/TBQFHsFm/6f15f13da97584fd5a1c285c700039ff.webp"
   },
   {
-    "id": "music-monthly",
-    "name": "BeatLab Studio Plus — Monthly",
-    "description": "Monthly key for the BeatLab Studio Plus music suite.",
-    "price": 5,
+    "id": "veto_premium_basic",
+    "name": "Vetox Premium Basic — 1 Month",
+    "description": "1 Month of Vetox premium Basic.",
+    "price": 50000,
     "type": "digital_key",
-    "imageUrl": "https://picsum.photos/seed/beatlab/400/240"
+    "category": "Vetox Premium",
+    "available": true,
+    "imageUrl": "https://i.ibb.co/TBQFHsFm/6f15f13da97584fd5a1c285c700039ff.webp"
+  },
+  {
+    "id": "american_dollar",
+    "name": "10 USD",
+    "description": "10 US Dollars in credits.",
+    "price": 100000,
+    "type": "digital_key",
+    "category": "Credits",
+    "available": true,
+    "imageUrl": "https://i.ibb.co/b5CHM1Yd/image-1.png"
   }
 ]

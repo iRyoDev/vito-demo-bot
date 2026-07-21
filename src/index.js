@@ -54,7 +54,7 @@ let shuttingDown = false; // guards against re-entrant shutdown
 
 const SHOP_COMMAND = new SlashCommandBuilder()
   .setName('shop')
-  .setDescription('Open the Vito demo store')
+  .setDescription('Open the Vito Store')
   .toJSON();
 
 // ---------------------------------------------------------------------------
@@ -121,6 +121,7 @@ async function completeOrder(order, via, extra = {}) {
   order.deliveredVia = via;
   order.licenseKey = ui.newLicenseKey();
   if (extra.transactionId) order.transactionId = extra.transactionId;
+  store.persist(); // durably record delivery BEFORE we announce it, so a crash can't re-deliver
 
   await logFlow(
     order,
@@ -153,6 +154,7 @@ async function completeOrder(order, via, extra = {}) {
 function failOrder(order, status, reason) {
   if (order.status !== 'pending') return;
   order.status = status;
+  store.persist();
   logFlow(order, `❌ ${reason}`, COLORS.ERR).catch(() => {});
   if (order.interaction) {
     order.interaction.editReply(ui.failedReply(order, reason)).catch(() => {});
@@ -228,22 +230,32 @@ async function pollPendingOrders() {
     return; // API unreachable — the webhook path may still fire
   }
 
-  for (const order of pending) {
-    const match = txs.find((tx) => {
-      if (store.consumedTxIds.has(tx._id)) return false;
-      if (tx.success !== true) return false;
-      if (String(tx.discordId) !== order.buyerDiscordId) return false;
-      const byReason = tx.reason && tx.reason.includes(order.id);
-      const txDate = typeof tx.date === 'number' ? tx.date : new Date(tx.date).getTime();
-      const byHeuristic =
-        Math.abs(Number(tx.amount)) === order.amount && txDate >= order.createdAt - 15000;
-      return byReason || byHeuristic;
-    });
-    if (match) {
-      store.consumedTxIds.add(match._id);
-      await logFlow(order, '🔎 Matched a completed transaction via polling.', COLORS.OK);
-      await completeOrder(order, 'transaction poll', { transactionId: match._id });
+  const txMs = (tx) => (typeof tx.date === 'number' ? tx.date : new Date(tx.date).getTime());
+
+  // Iterate transactions and map each to at most one order. The order id we embed
+  // in `reason` is authoritative; the (buyer + amount + recency) heuristic is only
+  // a fallback and is used ONLY when it resolves to a single order — never guess
+  // between two same-priced products for the same buyer.
+  for (const tx of txs) {
+    if (tx.success !== true || store.hasConsumedTx(tx._id)) continue;
+
+    let order = pending.find((o) => o.status === 'pending' && tx.reason && tx.reason.includes(o.id));
+    if (!order) {
+      const candidates = pending.filter(
+        (o) =>
+          o.status === 'pending' &&
+          String(tx.discordId) === o.buyerDiscordId &&
+          Math.abs(Number(tx.amount)) === o.amount &&
+          txMs(tx) >= o.createdAt - 15000,
+      );
+      if (candidates.length === 1) order = candidates[0];
     }
+    if (!order) continue;
+
+    // Claim the tx BEFORE delivering so a racing poll tick can't match it twice.
+    store.addConsumedTx(tx._id);
+    await logFlow(order, '🔎 Matched a completed transaction via polling.', COLORS.OK);
+    await completeOrder(order, 'transaction poll', { transactionId: tx._id });
   }
 }
 
@@ -251,9 +263,13 @@ async function pollPendingOrders() {
 // Interactions
 // ---------------------------------------------------------------------------
 async function handleShop(interaction) {
+  // The storefront attaches a banner file; uploading it can exceed Discord's 3s
+  // initial-response deadline and throw 10062 (Unknown interaction). Defer first
+  // (a fast, file-less ack), then edit with the payload using the longer token.
+  await interaction.deferReply();
   // Make sure the log channel exists from the very first /shop in this guild.
   ensureLogChannel(interaction.guild).catch(() => {});
-  return interaction.reply(ui.shopMessage());
+  return interaction.editReply(ui.shopMessage());
 }
 
 function handleSelect(interaction) {
@@ -274,6 +290,15 @@ async function handleBuy(interaction) {
     return interaction.reply({ content: 'Unknown product.', flags: MessageFlags.Ephemeral });
   }
 
+  // Server-side availability gate — the picker already hides unavailable items,
+  // but never trust a stale button click; re-check before charging anyone.
+  if (!product.available) {
+    return interaction.reply({
+      ...ui.errorReply(`**${product.name}** is currently unavailable.`),
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
   // The guild that originates the payment-request DM. Prefer an explicitly
   // configured guild; otherwise use the guild this interaction came from.
   const guildId = config.guildId || interaction.guildId;
@@ -288,22 +313,34 @@ async function handleBuy(interaction) {
   await interaction.deferUpdate();
   ensureLogChannel(interaction.guild).catch(() => {});
 
-  const order = store.createOrder({
+  const { order, duplicate } = store.createOrder({
     productId: product.id,
     productName: product.name,
-    amount: product.price,
+    amount: product.price, // authoritative price from the server catalogue — never the client
     type: product.type,
     buyerDiscordId: interaction.user.id,
     interaction,
   });
   order.guildId = guildId;
 
+  // Duplicate/concurrent Buy: reuse the in-flight order instead of opening a
+  // second charge. The buyer just gets pointed back at the existing request.
+  if (duplicate) {
+    order.interaction = interaction; // freshest interaction token for delivery
+    await logFlow(
+      order,
+      '↩️ Duplicate Buy ignored — an open request already exists for this product.',
+      COLORS.WARN,
+    );
+    return interaction.editReply(ui.alreadyPendingReply(order, order.confirmUrl));
+  }
+
   // Request body for POST /public/vito/v1/deduct — see docs/VITO_API.md.
   const body = {
     discordId: interaction.user.id,
     amount: product.price,
     guildId,
-    reason: `Vito Demo Bot • ${product.name} • ${order.id}`,
+    reason: `Vito Store • ${product.name} • ${order.id}`,
     merchantRef: order.id, // echoed back on the webhook so we can match the order
     product: {
       type: product.type,
@@ -323,12 +360,12 @@ async function handleBuy(interaction) {
     // The order id doubles as the idempotency key, so a retry can't double-charge.
     result = await vito.createDeduction(body, order.id);
   } catch (err) {
-    store.orders.delete(order.id);
+    store.deleteOrder(order.id);
     return interaction.editReply(ui.errorReply(err.message));
   }
 
   if (!result.ok || !result.json?.success) {
-    store.orders.delete(order.id);
+    store.deleteOrder(order.id);
     const err = result.json?.error;
     return interaction.editReply(
       ui.errorReply(
@@ -341,6 +378,7 @@ async function handleBuy(interaction) {
   order.confirmationId = data.confirmationId || null;
   order.confirmUrl = data.confirmUrl || null;
   order.expiresAt = data.expiresAt || Date.now() + 10 * 60 * 1000;
+  store.persist(); // persist confirmation details so a restart can still reconcile this order
 
   await logFlow(
     order,
@@ -439,6 +477,13 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.warn(`  ✖  Vito API unreachable: ${err.message}`);
   }
 
+  if (!config.webhookSecret) {
+    console.warn(
+      '  ⚠  VITO_WEBHOOK_KEY not set — inbound webhooks are NOT signature-verified. ' +
+        'Set it in production if you use the webhook completion path.',
+    );
+  }
+
   console.log('');
   console.log('  Ready. Run /shop in your server to start a purchase.');
   console.log('');
@@ -447,6 +492,15 @@ client.once(Events.ClientReady, async (readyClient) => {
   setInterval(() => {
     pollPendingOrders().catch((err) => console.warn('[poll] error:', err.message));
   }, 4000);
+
+  // Periodic maintenance: prune aged terminal orders so the store file stays bounded.
+  setInterval(() => {
+    try {
+      if (store.prune()) store.persist();
+    } catch (err) {
+      console.warn('[store] prune error:', err.message);
+    }
+  }, 10 * 60 * 1000);
 });
 
 // ---------------------------------------------------------------------------
@@ -498,7 +552,14 @@ async function shutdown(reason, code = 0) {
 process.on('SIGINT', () => shutdown('SIGINT received'));
 process.on('SIGTERM', () => shutdown('SIGTERM received'));
 process.on('unhandledRejection', (err) => {
+  // Log but keep running — a single rejected promise shouldn't take the bot down.
   console.error('[unhandledRejection]', err);
+});
+process.on('uncaughtException', (err) => {
+  // An uncaught exception leaves the process in an undefined state: log it and
+  // shut down cleanly so the process manager (systemd/pm2) restarts a fresh one.
+  console.error('[uncaughtException]', err);
+  shutdown('uncaught exception', 1);
 });
 
 main();

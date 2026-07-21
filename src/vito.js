@@ -82,6 +82,13 @@ function fetchRecentTransactions(limit = 25) {
   return vitoFetch(`/public/vito/v1/transactions?limit=${limit}`);
 }
 
+// Normalise a signature timestamp (seconds or milliseconds) to epoch ms, or NaN.
+function tsToMs(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n)) return NaN;
+  return String(ts).trim().length >= 13 ? n : n * 1000;
+}
+
 /**
  * Verifies an inbound webhook signature.
  *   Header: `X-Vito-Signature: ts=<unix>;h1=<hex>[;h1=<hex>]`
@@ -91,8 +98,14 @@ function fetchRecentTransactions(limit = 25) {
  * accept if ANY candidate matches. `rawBody` MUST be the exact bytes received
  * (never a re-serialised object) or the HMAC will not match. Comparison is
  * constant-time to avoid leaking the signature via timing.
+ *
+ * Replay protection: when `toleranceSec > 0`, a delivery whose `ts` is outside
+ * ±toleranceSec of now is rejected even if the HMAC matches — so a captured,
+ * validly-signed webhook can't be replayed later to re-drive an order's state.
+ * The freshness check uses a numeric copy of `ts`; the HMAC is still computed
+ * over the exact received `ts` string.
  */
-function verifyWebhookSignature(secret, header, rawBody) {
+function verifyWebhookSignature(secret, header, rawBody, toleranceSec = 0) {
   try {
     if (!secret || !header) return false;
 
@@ -104,6 +117,13 @@ function verifyWebhookSignature(secret, header, rawBody) {
     const ts = pairs.find(([k]) => k === 'ts')?.[1];
     const candidates = pairs.filter(([k]) => k === 'h1').map(([, v]) => v);
     if (!ts || !candidates.length) return false;
+
+    if (toleranceSec > 0) {
+      const tsMs = tsToMs(ts);
+      if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > toleranceSec * 1000) {
+        return false; // stale or future-dated — treat as a replay
+      }
+    }
 
     const expected = crypto
       .createHmac('sha256', secret)

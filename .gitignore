@@ -9,6 +9,9 @@ node_modules/
 # Keep the template tracked
 !.env.example
 
+# Persisted order store (live state, not source)
+data/
+
 # Logs
 logs/
 *.log

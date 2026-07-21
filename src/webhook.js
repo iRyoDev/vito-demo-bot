@@ -37,12 +37,18 @@ function createWebhookServer(onEvent) {
     const eventType = req.get('X-Vito-Event-Type') || req.body?.eventType || '';
     const data = req.body?.data || {};
 
-    // If a signing secret is configured, reject anything that fails verification.
+    // If a signing secret is configured, reject anything that fails verification
+    // or falls outside the replay-tolerance window.
     let verified = false;
     if (config.webhookSecret) {
-      verified = verifyWebhookSignature(config.webhookSecret, sigHeader, req.rawBody || '');
+      verified = verifyWebhookSignature(
+        config.webhookSecret,
+        sigHeader,
+        req.rawBody || '',
+        config.webhookToleranceSec,
+      );
       if (!verified) {
-        console.warn('[webhook] ✋ Rejected — bad signature for', eventType);
+        console.warn('[webhook] ✋ Rejected — bad or stale signature for', eventType);
         return res.status(401).json({ ok: false, error: 'invalid signature' });
       }
     }
