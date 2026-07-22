@@ -290,9 +290,11 @@ Steps (see `verifyWebhookSignature` in [`src/vito.js`](../src/vito.js)):
 > seconds or milliseconds and is computed over a numeric copy — the HMAC still uses the
 > exact `ts` string as received.
 
-The signing secret is `VITO_WEBHOOK_KEY` (`whsec_…`). If it is unset, this demo
-accepts deliveries unverified and labels them as such — **always set it in
-production.**
+The signing secret is `VITO_WEBHOOK_KEY` (`whsec_…`). **If it is unset, inbound
+webhooks are ignored** — acked with `200` but not acted on, since an unverifiable
+delivery could otherwise forge a `confirmation.completed` and hand out a key for
+free. Set it to enable the webhook completion path; the polling fallback still
+delivers meanwhile.
 
 ### 5.6 Responding
 
@@ -308,8 +310,9 @@ marks the delivery successful and does not retry unnecessarily.
 | --- | --- | --- |
 | OAuth2 scopes (invite) | `bot`, `applications.commands` | Join servers and register `/shop`. |
 | Bot permission | **Send Messages** | Post the storefront and replies. |
+| Bot permission | **Attach Files** | Attach the `/shop` banner image. |
 | Bot permission | **Manage Channels** _(optional)_ | Auto-create the `#vito-demo-log` channel. Without it, logs go to the console only. |
-| Gateway intents | **Guilds** only | No privileged intents needed. |
+| Gateway intents | **Guilds** (+ **Guild Messages** & **Message Content** only if the `!shop` prefix is enabled) | The core flow needs no privileged intent; the prefix command needs the privileged **Message Content** intent. Set `SHOP_POST_PREFIX_ENABLED=false` to disable the prefix and run on non-privileged intents (slash `/shop-post` still works). |
 | DM deliverability | buyer shares a server with the bot(s) | So the payment-request and license DMs can be delivered. The `confirmUrl` works regardless. |
 
 ---

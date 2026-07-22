@@ -212,10 +212,8 @@ function addConsumedTx(txId) {
 load();
 
 module.exports = {
-  orders,
-  consumedTxIds,
+  // Public API — every mutation persists. Runtime code uses only these.
   createOrder,
-  getOrder,
   findByRefOrConfirmation,
   pendingOrders,
   deleteOrder,
@@ -223,6 +221,10 @@ module.exports = {
   addConsumedTx,
   persist,
   prune,
-  // Exposed for tests.
+  // Test-only hooks. The raw `orders`/`consumedTxIds` collections BYPASS
+  // persistence — never mutate them from runtime code; go through the API above.
+  orders,
+  consumedTxIds,
+  getOrder,
   _load: load,
 };

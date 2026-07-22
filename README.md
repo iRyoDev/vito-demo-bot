@@ -27,6 +27,7 @@ work — then lift the integration into your own bot.
 - [Prerequisites](#prerequisites)
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
+- [Posting the store to a channel](#posting-the-store-to-a-channel)
 - [Customizing the store](#customizing-the-store)
 - [Completion detection: webhook vs polling](#completion-detection-webhook-vs-polling)
 - [Setting up webhooks](#setting-up-webhooks)
@@ -173,6 +174,35 @@ All configuration is environment-based — copy [`.env.example`](.env.example) t
 | `LOG_CHANNEL_ID` | — | Pin the log channel by ID. If unset, a `#vito-demo-log` channel is auto-created. |
 | `VITO_DATA_FILE` | `data/store.json` | Where the durable order store is written (atomic JSON writes). |
 | `VITO_WEBHOOK_TOLERANCE_SEC` | `300` | Reject a signed webhook whose timestamp is older/newer than this (replay protection). `0` disables the check. |
+| `SHOP_POST_ACCESS` | `ADMINISTRATOR_ONLY` | Who may **post** the store into a channel — `ADMINISTRATOR_ONLY` or `EVERYONE` (see below). |
+| `SHOP_POST_PREFIX` | `!shop` | Trigger word for the text (prefix) post command. |
+| `SHOP_POST_PREFIX_ENABLED` | `true` | `false` disables the `!shop` prefix and drops the privileged Message Content intent (slash-only). |
+
+---
+
+## Posting the store to a channel
+
+Besides the `/shop` slash command (which replies to you), there's a second way to
+drop the storefront into a channel as a **normal message** (sent via `send`, so it
+persists and everyone can browse/buy from it). Two triggers, same behaviour:
+
+- **`!shop`** — a prefix text command (`SHOP_POST_PREFIX`, default `!shop`).
+- **`/shop-post`** — a slash command.
+
+**Who can use it** is controlled server-side by `SHOP_POST_ACCESS`:
+
+| Value | Meaning |
+| --- | --- |
+| `ADMINISTRATOR_ONLY` *(default)* | Only members with the **Administrator** permission. |
+| `EVERYONE` | Any member. |
+
+> **⚠️ The `!shop` prefix requires the privileged "Message Content" intent.** Enable
+> it in the [Discord Developer Portal](https://discord.com/developers/applications)
+> → your App → **Bot** → **Privileged Gateway Intents** → **Message Content**, or the
+> bot will fail to log in (it prints a clear hint if this happens). Don't want the
+> privileged intent? Set **`SHOP_POST_PREFIX_ENABLED=false`** — the prefix is disabled,
+> the intent is not requested, and the bot runs on non-privileged intents with only
+> the `/shop-post` slash command (which never needs the intent).
 
 ---
 
@@ -248,13 +278,21 @@ Full event list, payload fields, and the signature scheme are in
 
 ## Discord bot setup
 
-Invite the bot with the `bot` and `applications.commands` scopes. No privileged
-intents are required (only the `Guilds` intent is used).
+Invite the bot with the `bot` and `applications.commands` scopes.
 
 | Permission | Why |
 | --- | --- |
 | **Send Messages** | Post the storefront and replies. |
+| **Attach Files** | Attach the `/shop` banner image. |
 | **Manage Channels** _(optional)_ | Auto-create the `#vito-demo-log` channel. Without it, logging falls back to the console. |
+
+**Gateway intents** — the core flow uses only the non-privileged `Guilds` intent.
+The **`!shop` prefix command** additionally needs `Guild Messages` + the
+**privileged Message Content** intent: enable **Message Content** in the
+[Developer Portal](https://discord.com/developers/applications) → your App →
+**Bot** → **Privileged Gateway Intents**, or the bot won't log in. If you don't
+want the privileged intent, use the `/shop-post` slash command instead (no extra
+intent needed) — see [Posting the store to a channel](#posting-the-store-to-a-channel).
 
 The buyer should share a server with the bot so the payment-request and license
 DMs can reach them — the `confirmUrl` works regardless.
@@ -361,7 +399,7 @@ Discord token or Vito key is needed — the suite exercises the pure logic paths
 ## Security notes
 
 - **Secrets stay in `.env`** (gitignored). Never commit `.env`; share only `.env.example`.
-- **Always set `VITO_WEBHOOK_KEY`** in production so webhooks are verified. The HMAC is computed over the raw request body using a constant-time comparison, and deliveries outside the `VITO_WEBHOOK_TOLERANCE_SEC` window are rejected as replays.
+- **Webhooks are secure by default:** with no `VITO_WEBHOOK_KEY` set, inbound webhooks are **ignored** (acked but not acted on) so a forged delivery can't hand out a key — set the secret to enable the webhook completion path (polling still delivers meanwhile). When set, the HMAC is computed over the raw request body with a constant-time comparison, and deliveries outside `VITO_WEBHOOK_TOLERANCE_SEC` are rejected as replays.
 - **Prices are server-authoritative** — the client only ever sends a product _id_; the amount charged is read from `products.json`, never from the client.
 - **Use a stable idempotency key** per purchase (this bot uses the order id) so retries can't double-charge. A duplicate/concurrent **Buy** for the same product reuses the in-flight order instead of opening a second charge.
 - **Orders are persisted** to `data/store.json` with atomic writes, so deliveries survive a restart and a transaction is never fulfilled twice. This is a **single-instance** store — for multiple instances, move orders and the fulfilled-transaction set into a shared database with unique constraints.

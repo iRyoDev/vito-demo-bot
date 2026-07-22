@@ -32,9 +32,10 @@ const {
   SlashCommandBuilder,
   ChannelType,
   MessageFlags,
+  PermissionsBitField,
 } = require('discord.js');
 
-const { config, validateConfig } = require('./config');
+const { config, validateConfig, postShopAllowed } = require('./config');
 const PRODUCTS = require('./products');
 const vito = require('./vito');
 const ui = require('./ui');
@@ -43,11 +44,21 @@ const { createWebhookServer } = require('./webhook');
 
 const { COLORS } = ui;
 
-// Only the Guilds intent is needed — no privileged intents. The buyer DM is sent
-// by the Vito API (from the server's bot), and we DM the key via the REST API.
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+// Guilds covers slash commands. The `!shop` PREFIX command additionally needs
+// GuildMessages + the PRIVILEGED MessageContent intent — requested ONLY when the
+// prefix is enabled, so a slash-only deployment (SHOP_POST_PREFIX_ENABLED=false)
+// runs on non-privileged intents. MessageContent must be toggled on in the
+// Discord Developer Portal or login fails; disabling the prefix avoids it.
+const intents = [GatewayIntentBits.Guilds];
+if (config.shopPostPrefixEnabled) {
+  intents.push(GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent);
+}
+const client = new Client({ intents });
 
-let logChannel = null; // resolved lazily on the first guild interaction
+// Log channel is resolved and cached PER GUILD (a global deployment can span many
+// guilds — each order must log to its own guild's channel, never a shared one).
+const logChannels = new Map(); // guildId -> resolved channel (or null if unresolvable)
+const logChannelPromises = new Map(); // guildId -> in-flight resolution (collapses concurrent callers)
 let httpServer = null; // the webhook HTTP server (captured for graceful shutdown)
 let warnedScope = false; // throttles the "missing transactions:read" warning
 let shuttingDown = false; // guards against re-entrant shutdown
@@ -57,15 +68,33 @@ const SHOP_COMMAND = new SlashCommandBuilder()
   .setDescription('Open the Vito Store')
   .toJSON();
 
+// Second, "post" variant of the store: sends it as a normal channel message
+// (channel.send) instead of an interaction reply. Available as the `!shop` prefix
+// and this slash command; both gated by SHOP_POST_ACCESS.
+const SHOP_POST_COMMAND = new SlashCommandBuilder()
+  .setName('shop-post')
+  .setDescription('Post the Vito Store into this channel')
+  .toJSON();
+
+const hasAdmin = (perms) => Boolean(perms && perms.has(PermissionsBitField.Flags.Administrator));
+
+// Shared user-facing strings (kept in one place so the prefix and slash paths
+// can't drift apart).
+const DENY_POST_MSG = 'You need the **Administrator** permission to post the store.';
+const POST_FAIL_MSG =
+  'Could not post the store here — do I have Send Messages / Attach Files permission?';
+const unknownProductReply = () => ({ content: 'Unknown product.', flags: MessageFlags.Ephemeral });
+
 // ---------------------------------------------------------------------------
 // Logging — console + the dedicated log channel + the order's own timeline.
 // ---------------------------------------------------------------------------
 async function logFlow(order, message, color = COLORS.BRAND) {
   order.events.push({ at: Date.now(), message });
   console.log(`[order ${order.id}] ${message}`);
-  if (logChannel) {
+  const channel = order.guildId ? logChannels.get(order.guildId) : null;
+  if (channel) {
     try {
-      await logChannel.send({ embeds: [ui.logEmbed(order, message, color)] });
+      await channel.send({ embeds: [ui.logEmbed(order, message, color)] });
     } catch {
       /* logging is best-effort — never let it break the purchase flow */
     }
@@ -103,25 +132,51 @@ async function resolveLogChannel(guild) {
   }
 }
 
-// Resolve+cache the log channel the first time we have a guild to work with.
+// Resolve+cache the log channel PER GUILD. Concurrent first-callers share one
+// in-flight resolution so we never create two #vito-demo-log channels at once.
 async function ensureLogChannel(guild) {
-  if (logChannel || !guild) return logChannel;
-  logChannel = await resolveLogChannel(guild);
-  if (logChannel) console.log(`[log] Using #${logChannel.name} in "${guild.name}".`);
-  return logChannel;
+  if (!guild) return null;
+  if (logChannels.has(guild.id)) return logChannels.get(guild.id);
+  if (!logChannelPromises.has(guild.id)) {
+    logChannelPromises.set(
+      guild.id,
+      resolveLogChannel(guild)
+        .then((c) => {
+          logChannels.set(guild.id, c);
+          logChannelPromises.delete(guild.id);
+          if (c) console.log(`[log] Using #${c.name} in "${guild.name}".`);
+          return c;
+        })
+        .catch(() => {
+          logChannelPromises.delete(guild.id);
+          return null;
+        }),
+    );
+  }
+  return logChannelPromises.get(guild.id);
 }
 
 // ---------------------------------------------------------------------------
 // Delivery — marks an order completed exactly once, then DMs + shows the key.
 // ---------------------------------------------------------------------------
 async function completeOrder(order, via, extra = {}) {
-  if (order.status === 'completed') return; // idempotent: webhook + poll may race
+  // Deliver only from 'pending' or a locally-'expired' order (a late-but-genuine,
+  // signature-verified payment). Never resurrect a definitively-negative order
+  // (already completed, or buyer-failed/cancelled) on a duplicate/late event.
+  if (order.status !== 'pending' && order.status !== 'expired') return;
   order.status = 'completed';
   order.completedAt = Date.now();
   order.deliveredVia = via;
   order.licenseKey = ui.newLicenseKey();
-  if (extra.transactionId) order.transactionId = extra.transactionId;
-  store.persist(); // durably record delivery BEFORE we announce it, so a crash can't re-deliver
+  // Persist delivery BEFORE announcing it, so a crash can't re-deliver. When we
+  // know the settled tx, claim it too (one persist) so the poll can't re-attribute
+  // that payment to another same-priced pending order.
+  if (extra.transactionId) {
+    order.transactionId = extra.transactionId;
+    store.addConsumedTx(extra.transactionId);
+  } else {
+    store.persist();
+  }
 
   await logFlow(
     order,
@@ -202,60 +257,49 @@ function onWebhookEvent(eventType, data, verified) {
 // or, failing that, by (buyer + amount + recency).
 // ---------------------------------------------------------------------------
 async function pollPendingOrders() {
-  const now = Date.now();
-  for (const o of store.pendingOrders()) {
-    if (now > o.expiresAt + 5000) {
-      failOrder(o, 'expired', 'Payment request expired (no confirmation in time).');
-    }
-  }
-
   const pending = store.pendingOrders();
-  if (!pending.length) return;
 
-  let txs;
-  try {
-    const r = await vito.fetchRecentTransactions(25);
-    if (!r.ok || !r.json?.success) {
-      if (r.status === 403 && !warnedScope) {
+  if (pending.length) {
+    let txs;
+    try {
+      const r = await vito.fetchRecentTransactions(25);
+      if (r.ok && r.json?.success) {
+        txs = r.json.data?.transactions || [];
+      } else if (r.status === 403 && !warnedScope) {
         warnedScope = true;
         console.warn(
           '[poll] The API key lacks the `transactions:read` scope — completion will rely on ' +
             'the webhook path (add the scope or configure a webhook tunnel).',
         );
       }
-      return;
+    } catch {
+      /* API unreachable — the webhook path may still fire */
     }
-    txs = r.json.data?.transactions || [];
-  } catch {
-    return; // API unreachable — the webhook path may still fire
+
+    // Match completed transactions to pending orders by the order id we embed in
+    // `reason` — the authoritative key. No amount/recency heuristic: it can match
+    // an UNRELATED same-amount payment (two products can share a price).
+    // completeOrder marks the order completed synchronously and claims the tx, so
+    // a racing tick can't re-match it.
+    for (const tx of txs || []) {
+      if (tx.success !== true || store.hasConsumedTx(tx._id)) continue;
+      const order = pending.find(
+        (o) => o.status === 'pending' && tx.reason && tx.reason.includes(o.id),
+      );
+      if (!order) continue;
+      await logFlow(order, '🔎 Matched a completed transaction via polling.', COLORS.OK);
+      await completeOrder(order, 'transaction poll', { transactionId: tx._id });
+    }
   }
 
-  const txMs = (tx) => (typeof tx.date === 'number' ? tx.date : new Date(tx.date).getTime());
-
-  // Iterate transactions and map each to at most one order. The order id we embed
-  // in `reason` is authoritative; the (buyer + amount + recency) heuristic is only
-  // a fallback and is used ONLY when it resolves to a single order — never guess
-  // between two same-priced products for the same buyer.
-  for (const tx of txs) {
-    if (tx.success !== true || store.hasConsumedTx(tx._id)) continue;
-
-    let order = pending.find((o) => o.status === 'pending' && tx.reason && tx.reason.includes(o.id));
-    if (!order) {
-      const candidates = pending.filter(
-        (o) =>
-          o.status === 'pending' &&
-          String(tx.discordId) === o.buyerDiscordId &&
-          Math.abs(Number(tx.amount)) === o.amount &&
-          txMs(tx) >= o.createdAt - 15000,
-      );
-      if (candidates.length === 1) order = candidates[0];
+  // Expire anything STILL pending past the grace window — AFTER matching, so a
+  // payment that landed just before expiry is delivered, not expired out from
+  // under the buyer. Reuse the captured list (some may now be completed).
+  const now = Date.now();
+  for (const o of pending) {
+    if (o.status === 'pending' && now > o.expiresAt + 5000) {
+      failOrder(o, 'expired', 'Payment request expired (no confirmation in time).');
     }
-    if (!order) continue;
-
-    // Claim the tx BEFORE delivering so a racing poll tick can't match it twice.
-    store.addConsumedTx(tx._id);
-    await logFlow(order, '🔎 Matched a completed transaction via polling.', COLORS.OK);
-    await completeOrder(order, 'transaction poll', { transactionId: tx._id });
   }
 }
 
@@ -269,13 +313,67 @@ async function handleShop(interaction) {
   await interaction.deferReply();
   // Make sure the log channel exists from the very first /shop in this guild.
   ensureLogChannel(interaction.guild).catch(() => {});
-  return interaction.editReply(ui.shopMessage());
+  try {
+    return await interaction.editReply(ui.shopMessage());
+  } catch (err) {
+    // Most likely missing Attach Files for the banner — render without it so the
+    // deferred reply doesn't hang on a permanent "thinking…".
+    console.warn('[shop] render failed:', err.message);
+    const { embeds, components } = ui.shopMessage();
+    return interaction.editReply({ embeds, components }).catch(() => {});
+  }
+}
+
+// Post the store as a normal channel message (send, not reply). Shared by the
+// `!shop` prefix command and /shop-post.
+async function postStoreToChannel(channel, guild) {
+  ensureLogChannel(guild).catch(() => {});
+  await channel.send(ui.shopMessage());
+}
+
+// /shop-post — ack fast (the banner upload can exceed the 3s interaction window),
+// verify permission server-side, then send the store into the channel.
+async function handleShopPost(interaction) {
+  if (!interaction.guild) {
+    return interaction.reply({ content: 'Run this in a server.', flags: MessageFlags.Ephemeral });
+  }
+  if (!postShopAllowed(config.shopPostAccess, hasAdmin(interaction.memberPermissions))) {
+    return interaction.reply({ content: DENY_POST_MSG, flags: MessageFlags.Ephemeral });
+  }
+  await interaction.reply({ content: '📮 Posting the store…', flags: MessageFlags.Ephemeral });
+  try {
+    await postStoreToChannel(interaction.channel, interaction.guild);
+    return interaction.editReply({ content: '✅ Store posted.' });
+  } catch (err) {
+    console.warn('[shop-post] send failed:', err.message);
+    return interaction.editReply({ content: POST_FAIL_MSG });
+  }
+}
+
+// `!shop` prefix command (message-based) — POSTS the store via channel.send.
+// Needs the Message Content privileged intent to read message.content.
+async function handleShopPrefix(message) {
+  if (message.author.bot || !message.guild) return;
+  const content = message.content.trim();
+  const prefix = config.shopPostPrefix;
+  if (content !== prefix && !content.startsWith(`${prefix} `)) return;
+
+  if (!postShopAllowed(config.shopPostAccess, hasAdmin(message.member?.permissions))) {
+    message.reply(DENY_POST_MSG).catch(() => {});
+    return;
+  }
+  try {
+    await postStoreToChannel(message.channel, message.guild);
+  } catch (err) {
+    console.warn('[shop-post] prefix send failed:', err.message);
+    message.reply(POST_FAIL_MSG).catch(() => {});
+  }
 }
 
 function handleSelect(interaction) {
   const product = PRODUCTS.find((p) => p.id === interaction.values[0]);
   if (!product) {
-    return interaction.reply({ content: 'Unknown product.', flags: MessageFlags.Ephemeral });
+    return interaction.reply(unknownProductReply());
   }
   return interaction.reply({
     ...ui.productDetail(product),
@@ -287,7 +385,7 @@ async function handleBuy(interaction) {
   const productId = interaction.customId.slice('buy:'.length);
   const product = PRODUCTS.find((p) => p.id === productId);
   if (!product) {
-    return interaction.reply({ content: 'Unknown product.', flags: MessageFlags.Ephemeral });
+    return interaction.reply(unknownProductReply());
   }
 
   // Server-side availability gate — the picker already hides unavailable items,
@@ -360,12 +458,28 @@ async function handleBuy(interaction) {
     // The order id doubles as the idempotency key, so a retry can't double-charge.
     result = await vito.createDeduction(body, order.id);
   } catch (err) {
-    store.deleteOrder(order.id);
-    return interaction.editReply(ui.errorReply(err.message));
+    // Network error / timeout: the confirmation MAY have been created before the
+    // response was lost. KEEP the order pending so a webhook/poll can still deliver
+    // if the buyer completes it (it expires on its own otherwise). Deleting it here
+    // would orphan a real payment and let a re-click mint a second charge.
+    await logFlow(
+      order,
+      `⚠️ Deduct request could not be confirmed (${err.message}); keeping the order open in case it went through.`,
+      COLORS.WARN,
+    );
+    return interaction.editReply(
+      ui.errorReply(
+        `We couldn't confirm your request reached Vito (${err.message}). ` +
+          'If you receive a payment DM, complete it; otherwise it expires shortly and you can try again.',
+      ),
+    );
   }
 
   if (!result.ok || !result.json?.success) {
-    store.deleteOrder(order.id);
+    // A received response: only a 5xx is ambiguous (a confirmation may have been
+    // created server-side) — keep those. Delete on a definitive rejection so the
+    // buyer can retry cleanly.
+    if (result.status < 500) store.deleteOrder(order.id);
     const err = result.json?.error;
     return interaction.editReply(
       ui.errorReply(
@@ -379,6 +493,10 @@ async function handleBuy(interaction) {
   order.confirmUrl = data.confirmUrl || null;
   order.expiresAt = data.expiresAt || Date.now() + 10 * 60 * 1000;
   store.persist(); // persist confirmation details so a restart can still reconcile this order
+
+  // The order may have been completed/failed during the deduct round-trip (fast
+  // webhook/poll) — its reply already reflects that; don't clobber it with pending.
+  if (order.status !== 'pending') return;
 
   await logFlow(
     order,
@@ -394,6 +512,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isChatInputCommand() && interaction.commandName === 'shop') {
       return await handleShop(interaction);
+    }
+    if (interaction.isChatInputCommand() && interaction.commandName === 'shop-post') {
+      return await handleShopPost(interaction);
     }
     if (interaction.isStringSelectMenu() && interaction.customId === 'shop_select') {
       return await handleSelect(interaction);
@@ -416,6 +537,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 });
 
+// `!shop` prefix command — registered only when enabled (needs Message Content).
+if (config.shopPostPrefixEnabled) {
+  client.on(Events.MessageCreate, (message) => {
+    handleShopPrefix(message).catch((err) => console.warn('[shop-post] prefix error:', err.message));
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Command registration
 //   - With VITO_GUILD_ID: register to that one guild (updates appear instantly).
@@ -423,15 +551,16 @@ client.on(Events.InteractionCreate, async (interaction) => {
 //     can take up to ~1 hour to propagate the first time).
 // ---------------------------------------------------------------------------
 async function registerCommands(readyClient) {
+  const commands = [SHOP_COMMAND, SHOP_POST_COMMAND];
   if (config.guildId) {
     try {
       const guild = await readyClient.guilds.fetch(config.guildId);
-      await guild.commands.set([SHOP_COMMAND]);
-      console.log(`  ▶  Command:      /shop registered in guild ${config.guildId}`);
+      await guild.commands.set(commands);
+      console.log(`  ▶  Commands:     /shop, /shop-post registered in guild ${config.guildId}`);
       await ensureLogChannel(guild);
     } catch (err) {
       console.error(
-        `  ✖  Could not register /shop in guild ${config.guildId} (${err.message}). ` +
+        `  ✖  Could not register commands in guild ${config.guildId} (${err.message}). ` +
           'Is the bot a member of that server?',
       );
     }
@@ -439,10 +568,10 @@ async function registerCommands(readyClient) {
   }
 
   try {
-    await readyClient.application.commands.set([SHOP_COMMAND]);
-    console.log('  ▶  Command:      /shop registered globally (may take up to ~1h to appear)');
+    await readyClient.application.commands.set(commands);
+    console.log('  ▶  Commands:     /shop, /shop-post registered globally (may take up to ~1h to appear)');
   } catch (err) {
-    console.warn(`  ✖  Could not register /shop globally: ${err.message}`);
+    console.warn(`  ✖  Could not register commands globally: ${err.message}`);
   }
 }
 
@@ -461,6 +590,10 @@ client.once(Events.ClientReady, async (readyClient) => {
   console.log(`  ▶  Guild:        ${config.guildId || 'all servers (global commands)'}`);
   console.log(`  ▶  Webhook URL:  ${webhookBase}/webhook/vito`);
   console.log(`  ▶  Products:     ${PRODUCTS.length} loaded`);
+  console.log(
+    `  ▶  Post store:   ${config.shopPostPrefixEnabled ? `"${config.shopPostPrefix}" + ` : ''}` +
+      `/shop-post (access: ${config.shopPostAccess})`,
+  );
 
   await registerCommands(readyClient);
 
@@ -522,6 +655,12 @@ function main() {
 
   client.login(config.botToken).catch((err) => {
     console.error(`Failed to log in to Discord: ${err.message}`);
+    if (/disallowed intents/i.test(err.message || '')) {
+      console.error(
+        '  → The `!shop` prefix command needs the "Message Content" privileged intent. ' +
+          'Enable it: Discord Developer Portal → your App → Bot → Privileged Gateway Intents → Message Content.',
+      );
+    }
     shutdown('Discord login failed', 1);
   });
 }

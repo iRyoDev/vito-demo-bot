@@ -36,8 +36,13 @@ const LABEL_MAX = 100;
 const DESC_MAX = 100;
 
 // Storefront banner (attached as a file so it works without any image host).
+// Existence is checked ONCE at load — it's a deploy asset, not runtime state.
 const BANNER_NAME = 'vito-banner.png';
 const BANNER_PATH = path.join(__dirname, '..', 'assets', BANNER_NAME);
+const BANNER_EXISTS = fs.existsSync(BANNER_PATH);
+
+// Discord caps a string select at 25 options and an embed at 25 fields.
+const SELECT_MAX = 25;
 
 // Presentation-only emoji per category. Categories themselves come from
 // products.json; this just maps a known category name to its storefront icon.
@@ -49,6 +54,7 @@ const CATEGORY_EMOJI = {
 const categoryEmoji = (category) => CATEGORY_EMOJI[category] || '📂';
 
 const vito = (n) => `${Number(n).toLocaleString('en-US')} Vito`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // Discord custom-emoji markup: <:name:id> or <a:name:id> (animated).
 const CUSTOM_EMOJI = /<(a?):(\w{2,32}):(\d+)>/g;
@@ -58,8 +64,7 @@ const CUSTOM_EMOJI = /<(a?):(\w{2,32}):(\d+)>/g;
 // with its readable name so "<a:Nitro:1> — 1 month" becomes "Nitro — 1 month".
 function toPlainLabel(name) {
   const plain = name.replace(CUSTOM_EMOJI, (_m, _a, emojiName) => emojiName).replace(/\s+/g, ' ').trim();
-  const label = plain || name.trim() || '(unnamed)';
-  return label.length > LABEL_MAX ? `${label.slice(0, LABEL_MAX - 1)}…` : label;
+  return truncate(plain || name.trim() || '(unnamed)', LABEL_MAX);
 }
 
 // The first custom emoji in a name, as an emoji resolvable for setEmoji(), or null.
@@ -105,32 +110,38 @@ function shopMessage() {
         '**Select a product from the menu below to get started.**',
     )
     .setFooter({
-      text:
-        `Vito Store • ${availableCount} ${availableCount === 1 ? 'Product' : 'Products'} • ` +
-        `${categoryCount} ${categoryCount === 1 ? 'Category' : 'Categories'}`,
+      text: `Vito Store • ${plural(availableCount, 'Product')} • ${plural(categoryCount, 'Category', 'Categories')}`,
     });
 
   // One compact tile per category (dynamic — reflects the real catalogue). Shows
   // the category and how many products it holds, never the products themselves.
-  for (const [category, items] of groups) {
+  // Capped at the embed's 25-field limit.
+  for (const [category, items] of [...groups].slice(0, SELECT_MAX)) {
     const count = items.filter((p) => p.available).length;
     embed.addFields({
       name: `${categoryEmoji(category)} ${category}`,
-      value: `${count} ${count === 1 ? 'product' : 'products'}`,
+      value: plural(count, 'product'),
       inline: true,
     });
   }
 
   // Attach the store banner as the embed image; degrade gracefully if it's missing.
   const files = [];
-  if (fs.existsSync(BANNER_PATH)) {
+  if (BANNER_EXISTS) {
     embed.setImage(`attachment://${BANNER_NAME}`);
     files.push(new AttachmentBuilder(BANNER_PATH, { name: BANNER_NAME }));
   }
 
   // Only sellable products go in the picker, so an unavailable item can't be
-  // selected at all. Discord requires ≥1 option, so drop the menu if none remain.
-  const options = PRODUCTS.filter((p) => p.available).map((p) => {
+  // selected at all. Capped at Discord's 25-option limit (a 26th option makes the
+  // whole send fail, which would hang the deferred /shop reply).
+  const sellable = PRODUCTS.filter((p) => p.available);
+  if (sellable.length > SELECT_MAX) {
+    console.warn(
+      `[ui] ${sellable.length} available products exceeds Discord's ${SELECT_MAX}-option select limit — showing the first ${SELECT_MAX}.`,
+    );
+  }
+  const options = sellable.slice(0, SELECT_MAX).map((p) => {
     const option = new StringSelectMenuOptionBuilder()
       .setLabel(toPlainLabel(p.name))
       .setDescription(truncate(`${p.category} • ${vito(p.price)}`, DESC_MAX))
@@ -217,8 +228,10 @@ function alreadyPendingReply(order, confirmUrl) {
     .setTitle('⏳ Payment already in progress')
     .setDescription(
       `You already have an open request for **${order.productName}** (${vito(order.amount)}).\n\n` +
-        'Finish that one — check your DMs or use the button below. We didn’t start a second ' +
-        'charge, so you won’t be billed twice.',
+        (confirmUrl
+          ? 'Finish that one — check your DMs or use the button below. '
+          : 'Finish that one — check your DMs for the confirmation link. ') +
+        'We didn’t start a second charge, so you won’t be billed twice.',
     )
     .setFooter({ text: `Order ${order.id}` });
   return { embeds: [embed], components: confirmRow(confirmUrl) };

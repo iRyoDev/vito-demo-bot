@@ -37,24 +37,30 @@ function createWebhookServer(onEvent) {
     const eventType = req.get('X-Vito-Event-Type') || req.body?.eventType || '';
     const data = req.body?.data || {};
 
-    // If a signing secret is configured, reject anything that fails verification
-    // or falls outside the replay-tolerance window.
-    let verified = false;
-    if (config.webhookSecret) {
-      verified = verifyWebhookSignature(
-        config.webhookSecret,
-        sigHeader,
-        req.rawBody || '',
-        config.webhookToleranceSec,
+    // Secure by default: without a signing secret we cannot trust the delivery,
+    // so we ack it (to stop retries) but do NOT act on it — delivering a key off
+    // an unverifiable webhook would be a free-product forgery. Set VITO_WEBHOOK_KEY
+    // to enable the webhook completion path; polling still delivers meanwhile.
+    if (!config.webhookSecret) {
+      console.warn(
+        '[webhook] Ignored — VITO_WEBHOOK_KEY not set, cannot verify. Set it to enable webhook completion.',
       );
-      if (!verified) {
-        console.warn('[webhook] ✋ Rejected — bad or stale signature for', eventType);
-        return res.status(401).json({ ok: false, error: 'invalid signature' });
-      }
+      return res.json({ ok: true });
+    }
+
+    const verified = verifyWebhookSignature(
+      config.webhookSecret,
+      sigHeader,
+      req.rawBody || '',
+      config.webhookToleranceSec,
+    );
+    if (!verified) {
+      console.warn('[webhook] ✋ Rejected — bad or stale signature for', eventType);
+      return res.status(401).json({ ok: false, error: 'invalid signature' });
     }
 
     try {
-      onEvent(eventType, data, verified);
+      onEvent(eventType, data, true);
     } catch (err) {
       console.warn('[webhook] handler error:', err.message);
     }

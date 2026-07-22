@@ -9,7 +9,9 @@
  *
  *   Required:    VITO_API_KEY, DISCORD_BOT_TOKEN
  *   Recommended: VITO_GUILD_ID, VITO_WEBHOOK_KEY
- *   Optional:    VITO_API_BASE_URL, PORT, PUBLIC_WEBHOOK_URL, LOG_CHANNEL_ID
+ *   Optional:    VITO_API_BASE_URL, PORT, PUBLIC_WEBHOOK_URL, LOG_CHANNEL_ID,
+ *                VITO_DATA_FILE, VITO_WEBHOOK_TOLERANCE_SEC,
+ *                SHOP_POST_ACCESS, SHOP_POST_PREFIX
  */
 
 const path = require('path');
@@ -29,9 +31,36 @@ const DEFAULT_WEBHOOK_TOLERANCE_SEC = 300;
 const clean = (v) => (v == null ? '' : String(v).trim());
 const stripTrailingSlash = (v) => clean(v).replace(/\/+$/, '');
 const positiveIntOr = (v, fallback) => {
+  // A present-but-blank value must fall back, not become 0 (Number('') === 0),
+  // which would silently disable e.g. the webhook replay window.
+  if (v == null || String(v).trim() === '') return fallback;
   const n = Number(v);
   return Number.isInteger(n) && n >= 0 ? n : fallback;
 };
+const parseBool = (v, fallback) => {
+  const s = clean(v).toLowerCase();
+  if (s === '') return fallback;
+  return s === 'true' || s === '1' || s === 'yes' || s === 'on';
+};
+
+// Access control for posting the store (the `!shop` prefix and the /shop-post slash command).
+const SHOP_ACCESS_VALUES = ['ADMINISTRATOR_ONLY', 'EVERYONE'];
+function parseShopAccess(raw) {
+  const v = clean(raw).toUpperCase();
+  if (!v) return 'ADMINISTRATOR_ONLY'; // secure default: least privilege
+  if (SHOP_ACCESS_VALUES.includes(v)) return v;
+  console.warn(
+    `[config] SHOP_POST_ACCESS="${raw}" is invalid — expected ${SHOP_ACCESS_VALUES.join(' or ')}. ` +
+      'Falling back to ADMINISTRATOR_ONLY.',
+  );
+  return 'ADMINISTRATOR_ONLY';
+}
+
+// Whether a member may post the store, given the access mode and whether the
+// member holds the Administrator permission. Pure — unit-tested.
+function postShopAllowed(access, isAdmin) {
+  return access === 'EVERYONE' || isAdmin === true;
+}
 
 const config = {
   // --- Required -----------------------------------------------------------
@@ -63,6 +92,14 @@ const config = {
     process.env.VITO_WEBHOOK_TOLERANCE_SEC,
     DEFAULT_WEBHOOK_TOLERANCE_SEC,
   ),
+  // Posting the store via channel.send() — the `!shop` prefix (needs the Message
+  // Content privileged intent) and the /shop-post slash command. Trigger word +
+  // who's allowed to post.
+  shopPostPrefix: clean(process.env.SHOP_POST_PREFIX) || '!shop',
+  shopPostAccess: parseShopAccess(process.env.SHOP_POST_ACCESS), // ADMINISTRATOR_ONLY | EVERYONE
+  // When false, the `!shop` prefix is disabled and the privileged Message Content
+  // intent is NOT requested — so the bot runs on non-privileged intents (slash only).
+  shopPostPrefixEnabled: parseBool(process.env.SHOP_POST_PREFIX_ENABLED, true),
 };
 
 /**
@@ -76,4 +113,4 @@ function validateConfig() {
   return missing;
 }
 
-module.exports = { config, validateConfig };
+module.exports = { config, validateConfig, postShopAllowed, SHOP_ACCESS_VALUES };

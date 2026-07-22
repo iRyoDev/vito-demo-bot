@@ -69,6 +69,19 @@ cp .env.example .env
 | `PORT` | Optional | Webhook port (default 4000). |
 | `PUBLIC_WEBHOOK_URL` | Optional | Display-only; your public HTTPS webhook URL. |
 | `LOG_CHANNEL_ID` | Optional | Pin the log channel by ID instead of auto-creating one. |
+| `SHOP_POST_ACCESS` | Optional | Who may post the store (`!shop` / `/shop-post`): `ADMINISTRATOR_ONLY` (default) or `EVERYONE`. |
+| `SHOP_POST_PREFIX` | Optional | Trigger word for the text post command (default `!shop`). |
+| `SHOP_POST_PREFIX_ENABLED` | Optional | `false` disables the `!shop` prefix and the privileged intent (slash-only). Default `true`. |
+
+> **Privileged intent:** the `!shop` prefix command needs the **Message Content**
+> intent enabled in the Discord Developer Portal (App → Bot → Privileged Gateway
+> Intents). Without it the bot fails to log in — it prints a hint pointing here.
+> Prefer no privileged intent? Set `SHOP_POST_PREFIX_ENABLED=false` to disable the
+> prefix and run slash-only (`/shop-post` needs no extra intent).
+
+> **Webhook secret:** with no `VITO_WEBHOOK_KEY`, inbound webhooks are ignored
+> (secure default) and completion relies on polling. Set the secret to enable the
+> webhook path.
 
 > **Never commit `.env`.** It's gitignored. Keep a copy of your secrets in a
 > password manager, not in the repo.
